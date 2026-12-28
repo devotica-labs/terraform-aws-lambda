@@ -103,8 +103,212 @@ make readme    # regenerate the terraform-docs block below
 ```
 
 <!-- BEGIN_TF_DOCS -->
-<!-- terraform-docs regenerates this block via `make readme` / CI. Inputs and
-     outputs are documented in variables.tf and outputs.tf. -->
+
+
+## Usage
+
+### Basic
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# A tiny inline handler packaged into a zip so plan/apply works without a
+# pre-built deployment artifact.
+data "archive_file" "lambda" {
+  type        = "zip"
+  output_path = "${path.module}/lambda.zip"
+
+  source {
+    content  = "def handler(event, context):\n    return {\"ok\": True}\n"
+    filename = "index.py"
+  }
+}
+
+# Uses local path during development.
+# Change to Registry source after first release:
+#   source  = "devotica-labs/lambda/aws"
+#   version = "~> 0.1"
+
+module "lambda" {
+  source = "../.."
+
+  # Function name composes to: dvtca-sandbox-api
+  namespace = "dvtca"
+  stage     = "sandbox"
+  name      = "api"
+
+  runtime          = "python3.12"
+  handler          = "index.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+
+  # Fintech defaults cover the rest: Active X-Ray tracing, a 30-day encrypted
+  # log group, and an execution role with basic (log-writing) permissions.
+
+  tags = {
+    Environment = "sandbox"
+    Project     = "terraform-aws-lambda"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-lambda"
+  }
+}
+```
+
+### Complete
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# Inline handler packaged into a zip so the example is self-contained.
+data "archive_file" "lambda" {
+  type        = "zip"
+  output_path = "${path.module}/lambda.zip"
+
+  source {
+    content  = "def handler(event, context):\n    return {\"ok\": True}\n"
+    filename = "index.py"
+  }
+}
+
+# A VPC-attached function with encrypted environment variables, a customer-
+# managed KMS key on the log group, reserved concurrency, and an extra policy
+# granting the execution role access to a downstream service.
+module "lambda" {
+  source = "../.."
+
+  namespace = "dvtca"
+  stage     = "prod"
+  name      = "payments"
+
+  runtime          = "python3.12"
+  handler          = "index.handler"
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  description      = "Payments processor"
+
+  memory_size = 512
+  timeout     = 60
+
+  # Cap concurrency so a burst can't exhaust the account-wide pool.
+  reserved_concurrent_executions = 20
+
+  # Encrypted env vars + a customer-managed key on the log group.
+  kms_key_arn = "arn:aws:kms:ap-south-1:111122223333:key/00000000-0000-0000-0000-000000000000"
+  environment_variables = {
+    LOG_LEVEL   = "INFO"
+    TABLE_NAME  = "payments"
+    KMS_ENABLED = "true"
+  }
+
+  log_retention_days = 90
+
+  # Attach to a VPC — the module also grants AWSLambdaVPCAccessExecutionRole.
+  vpc_config = {
+    subnet_ids         = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2"]
+    security_group_ids = ["sg-0bbbbbbbbbbbbbbb1"]
+  }
+
+  # Extra managed/customer policies beyond basic + VPC execution.
+  additional_policy_arns = [
+    "arn:aws:iam::aws:policy/AmazonDynamoDBReadOnlyAccess",
+  ]
+
+  tags = {
+    Environment = "prod"
+    Project     = "terraform-aws-lambda"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-lambda"
+  }
+}
+```
+
+## Requirements
+
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.7.0, < 2.0.0 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.44 |
+## Providers
+
+| Name | Version |
+|------|---------|
+| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.44 |
+## Resources
+
+| Name | Type |
+|------|------|
+| [aws_cloudwatch_log_group.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group) | resource |
+| [aws_iam_role.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
+| [aws_iam_role_policy_attachment.additional](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
+| [aws_iam_role_policy_attachment.managed](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
+| [aws_lambda_function.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambda_function) | resource |
+## Inputs
+
+| Name | Description | Type | Default | Required |
+|------|-------------|------|---------|:--------:|
+| <a name="input_handler"></a> [handler](#input\_handler) | Function entrypoint, e.g. "index.handler" (must match the packaged code). | `string` | n/a | yes |
+| <a name="input_runtime"></a> [runtime](#input\_runtime) | Lambda runtime identifier, e.g. "python3.12", "nodejs20.x", "go1.x". | `string` | n/a | yes |
+| <a name="input_additional_policy_arns"></a> [additional\_policy\_arns](#input\_additional\_policy\_arns) | Extra IAM policy ARNs to attach to the execution role (e.g. access to DynamoDB, S3, or Secrets Manager). | `list(string)` | `[]` | no |
+| <a name="input_attributes"></a> [attributes](#input\_attributes) | Additional attributes appended to the id (e.g. ["workers"]). | `list(string)` | `[]` | no |
+| <a name="input_delimiter"></a> [delimiter](#input\_delimiter) | Delimiter joining the id segments. | `string` | `"-"` | no |
+| <a name="input_description"></a> [description](#input\_description) | Description shown in the Lambda console. | `string` | `null` | no |
+| <a name="input_enabled"></a> [enabled](#input\_enabled) | Set to false to make this module a no-op (create nothing). | `bool` | `true` | no |
+| <a name="input_environment"></a> [environment](#input\_environment) | Environment segment (e.g. a short region code). | `string` | `null` | no |
+| <a name="input_environment_variables"></a> [environment\_variables](#input\_environment\_variables) | Environment variables passed to the function. Encrypted at rest with kms\_key\_arn when set. Empty (default) omits the environment block entirely. | `map(string)` | `{}` | no |
+| <a name="input_filename"></a> [filename](#input\_filename) | Path to a local deployment zip. Mutually exclusive with s3\_bucket/s3\_key. | `string` | `null` | no |
+| <a name="input_function_name"></a> [function\_name](#input\_function\_name) | Explicit function name. Null (default) uses the composed label id (namespace-stage-name). | `string` | `null` | no |
+| <a name="input_id_length_limit"></a> [id\_length\_limit](#input\_id\_length\_limit) | Truncate the composed id to at most this many characters. 0 means no limit. | `number` | `0` | no |
+| <a name="input_kms_key_arn"></a> [kms\_key\_arn](#input\_kms\_key\_arn) | Customer-managed KMS key ARN used to encrypt environment variables and the log group. Null uses the AWS-managed keys. | `string` | `null` | no |
+| <a name="input_label_order"></a> [label\_order](#input\_label\_order) | Order of the label segments used to build the id. Allowed keys: namespace, environment, stage, name, attributes. | `list(string)` | <pre>[<br/>  "namespace",<br/>  "environment",<br/>  "stage",<br/>  "name",<br/>  "attributes"<br/>]</pre> | no |
+| <a name="input_label_value_case"></a> [label\_value\_case](#input\_label\_value\_case) | Case applied to the composed id: lower, upper, or none. | `string` | `"lower"` | no |
+| <a name="input_log_retention_days"></a> [log\_retention\_days](#input\_log\_retention\_days) | CloudWatch Logs retention for the function's log group, in days. | `number` | `30` | no |
+| <a name="input_memory_size"></a> [memory\_size](#input\_memory\_size) | Memory (MB) allocated to the function; CPU scales with it. | `number` | `128` | no |
+| <a name="input_name"></a> [name](#input\_name) | Solution / base name (e.g. "app"). | `string` | `null` | no |
+| <a name="input_namespace"></a> [namespace](#input\_namespace) | Namespace / org prefix (e.g. "dvtca"). | `string` | `null` | no |
+| <a name="input_regex_replace_chars"></a> [regex\_replace\_chars](#input\_regex\_replace\_chars) | Regex (in /.../ form) of characters stripped from each id segment. | `string` | `"/[^-a-zA-Z0-9]/"` | no |
+| <a name="input_reserved_concurrent_executions"></a> [reserved\_concurrent\_executions](#input\_reserved\_concurrent\_executions) | Reserved concurrency for the function. -1 (default) leaves it unreserved; 0 disables the function; a positive value caps concurrency. | `number` | `-1` | no |
+| <a name="input_s3_bucket"></a> [s3\_bucket](#input\_s3\_bucket) | S3 bucket holding the deployment zip. Set together with s3\_key; mutually exclusive with filename. | `string` | `null` | no |
+| <a name="input_s3_key"></a> [s3\_key](#input\_s3\_key) | S3 object key of the deployment zip. Set together with s3\_bucket. | `string` | `null` | no |
+| <a name="input_source_code_hash"></a> [source\_code\_hash](#input\_source\_code\_hash) | Base64 SHA-256 of the deployment package, used to detect code changes and trigger updates. Typically data.archive\_file.<x>.output\_base64sha256. | `string` | `null` | no |
+| <a name="input_stage"></a> [stage](#input\_stage) | Stage / account segment (e.g. "prod"). | `string` | `null` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Additional tags merged onto every taggable resource. | `map(string)` | `{}` | no |
+| <a name="input_timeout"></a> [timeout](#input\_timeout) | Maximum execution time in seconds (1–900). | `number` | `30` | no |
+| <a name="input_tracing_mode"></a> [tracing\_mode](#input\_tracing\_mode) | X-Ray tracing mode: "Active" (fintech default — trace every request), "PassThrough", or null to disable tracing. | `string` | `"Active"` | no |
+| <a name="input_vpc_config"></a> [vpc\_config](#input\_vpc\_config) | Attach the function to a VPC. Null (default) runs it on the Lambda-managed network. When set, the execution role also receives AWSLambdaVPCAccessExecutionRole. | <pre>object({<br/>    subnet_ids         = list(string)<br/>    security_group_ids = list(string)<br/>  })</pre> | `null` | no |
+## Outputs
+
+| Name | Description |
+|------|-------------|
+| <a name="output_function_arn"></a> [function\_arn](#output\_function\_arn) | ARN of the Lambda function. |
+| <a name="output_function_name"></a> [function\_name](#output\_function\_name) | Name of the Lambda function. |
+| <a name="output_invoke_arn"></a> [invoke\_arn](#output\_invoke\_arn) | Invoke ARN of the function (used by API Gateway / other integrations). |
+| <a name="output_log_group_name"></a> [log\_group\_name](#output\_log\_group\_name) | Name of the CloudWatch log group the function writes to. |
+| <a name="output_role_arn"></a> [role\_arn](#output\_role\_arn) | ARN of the execution role. |
+| <a name="output_role_name"></a> [role\_name](#output\_role\_name) | Name of the execution role. |
 <!-- END_TF_DOCS -->
 
 ## License
